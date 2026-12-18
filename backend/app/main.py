@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.v1 import audits, auth, billing, modules, reports, revenue, websites
+from app.core.config import get_settings
+from app.core.database import Base, SessionLocal, engine
+from app.seed import seed_initial_data
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+    try:
+        seed_initial_data(db)
+    finally:
+        db.close()
+    yield
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title="LostRevenue API",
+        description="Website Conversion Intelligence & Revenue Optimization Platform API",
+        version="1.0.0",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next):
+        response: Response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+        return response
+
+    @app.get("/health", tags=["Health"])
+    def health():
+        return {"status": "ok", "service": "lostrevenue-backend"}
+
+    api_prefix = "/api/v1"
+    app.include_router(auth.router, prefix=api_prefix)
+    app.include_router(websites.router, prefix=api_prefix)
+    app.include_router(audits.router, prefix=api_prefix)
+    app.include_router(revenue.router, prefix=api_prefix)
+    app.include_router(reports.router, prefix=api_prefix)
+    app.include_router(billing.router, prefix=api_prefix)
+    app.include_router(modules.router, prefix=api_prefix)
+
+    return app
+
+
+app = create_app()
