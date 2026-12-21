@@ -292,13 +292,17 @@ def test_google_oauth_url_and_callback_flow(client, monkeypatch):
         def json(self):
             return self._payload
 
+    profile_holder = {
+        "profile": {
+            "sub": "google-sub-12345",
+            "email": "googleuser@example.com",
+            "email_verified": True,
+            "name": "Google User",
+        }
+    }
+
     monkeypatch.setattr("app.api.v1.auth.httpx.post", lambda *a, **k: _DummyResp({"access_token": "goog-tok"}))
-    monkeypatch.setattr(
-        "app.api.v1.auth.httpx.get",
-        lambda *a, **k: _DummyResp(
-            {"email": "googleuser@example.com", "email_verified": True, "name": "Google User"}
-        ),
-    )
+    monkeypatch.setattr("app.api.v1.auth.httpx.get", lambda *a, **k: _DummyResp(profile_holder["profile"]))
 
     # First callback creates account + workspace and returns JWTs
     r_cb1 = client.post("/api/v1/auth/google/callback", json={"code": "valid-code", "state": state})
@@ -308,7 +312,31 @@ def test_google_oauth_url_and_callback_flow(client, monkeypatch):
     assert cb1["user"]["email"] == "googleuser@example.com"
     assert cb1["user"]["full_name"] == "Google User"
 
-    # Second callback logs into existing account
+    # Returning Google user with a changed email still resolves the same account & workspace via google_sub
+    profile_holder["profile"] = {
+        "sub": "google-sub-12345",
+        "email": "googleuser.renamed@example.com",
+        "email_verified": True,
+        "name": "Google User",
+    }
     r_cb2 = client.post("/api/v1/auth/google/callback", json={"code": "valid-code-2", "state": state})
     assert r_cb2.status_code == 200
     assert r_cb2.json()["user"]["id"] == cb1["user"]["id"]
+    assert r_cb2.json()["user"]["email"] == "googleuser.renamed@example.com"
+
+    # Soft-deleted account returning via Google gets 403 cleanly (not 500)
+    r_del = client.delete("/api/v1/auth/account", headers={"Authorization": f"Bearer {cb1['access_token']}"})
+    assert r_del.status_code == 200
+    r_cb_deleted = client.post("/api/v1/auth/google/callback", json={"code": "valid-code-3", "state": state})
+    assert r_cb_deleted.status_code == 403
+
+    # Unverified password account with matching email is not silently taken over by Google sign-in
+    _register_and_headers(client, "unverified@example.com", "Password User")
+    profile_holder["profile"] = {
+        "sub": "google-sub-99999",
+        "email": "unverified@example.com",
+        "email_verified": True,
+        "name": "Google Unverified",
+    }
+    r_cb_conflict = client.post("/api/v1/auth/google/callback", json={"code": "valid-code-4", "state": state})
+    assert r_cb_conflict.status_code == 409

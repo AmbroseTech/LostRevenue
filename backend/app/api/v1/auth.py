@@ -281,6 +281,13 @@ def google_oauth_callback(payload: GoogleCallbackRequest, db: Session = Depends(
             detail="Could not verify your Google account. Please try again.",
         )
 
+    google_sub = (profile.get("sub") or "").strip()
+    if not google_sub:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Google did not return a stable account identifier.",
+        )
+
     email = (profile.get("email") or "").lower().strip()
     email_verified = bool(profile.get("email_verified"))
     if not email or not email_verified:
@@ -291,39 +298,60 @@ def google_oauth_callback(payload: GoogleCallbackRequest, db: Session = Depends(
 
     full_name = (profile.get("name") or email.split("@")[0]).strip()[:150]
 
-    user = db.query(User).filter(User.email == email, User.deleted_at.is_(None)).first()
+    user = db.query(User).filter(User.google_sub == google_sub).first()
     if user:
-        if not user.is_active:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is disabled.")
-        if not user.is_verified:
-            user.is_verified = True
+        if user.deleted_at is not None or not user.is_active:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account has been deleted or disabled.")
+        if user.email != email:
+            email_conflict = db.query(User).filter(User.email == email, User.id != user.id).first()
+            if not email_conflict:
+                user.email = email
         ws = get_default_workspace(db, user)
         db.add(AuditLog(actor_id=user.id, action="user.google_login", resource_type="user", resource_id=user.id))
         db.commit()
     else:
-        user = User(
-            email=email,
-            full_name=full_name,
-            password_hash=hash_password(secrets.token_urlsafe(32)),
-            role="free",
-            is_verified=True,
-        )
-        db.add(user)
-        db.flush()
+        existing_by_email = db.query(User).filter(User.email == email).first()
+        if existing_by_email:
+            if existing_by_email.deleted_at is not None or not existing_by_email.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Account has been deleted or disabled.",
+                )
+            if not existing_by_email.is_verified:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="An unverified account with this email already exists. Please sign in with your password instead.",
+                )
+            existing_by_email.google_sub = google_sub
+            user = existing_by_email
+            ws = get_default_workspace(db, user)
+            db.add(AuditLog(actor_id=user.id, action="user.google_linked", resource_type="user", resource_id=user.id))
+            db.commit()
+        else:
+            user = User(
+                email=email,
+                google_sub=google_sub,
+                full_name=full_name,
+                password_hash=hash_password(secrets.token_urlsafe(32)),
+                role="free",
+                is_verified=True,
+            )
+            db.add(user)
+            db.flush()
 
-        ws = Workspace(
-            name=f"{user.full_name}'s Workspace",
-            slug=f"ws-{user.id[:8]}-{secrets.token_hex(2)}",
-            owner_id=user.id,
-            workspace_type="personal",
-        )
-        db.add(ws)
-        db.flush()
-        db.add(WorkspaceMember(workspace_id=ws.id, user_id=user.id, role="owner"))
-        db.add(ReferralCode(user_id=user.id, code=f"LR-{secrets.token_hex(4).upper()}"))
-        db.add(AuditLog(actor_id=user.id, action="user.registered_google", resource_type="user", resource_id=user.id))
-        db.commit()
-        db.refresh(user)
+            ws = Workspace(
+                name=f"{user.full_name}'s Workspace",
+                slug=f"ws-{user.id[:8]}-{secrets.token_hex(2)}",
+                owner_id=user.id,
+                workspace_type="personal",
+            )
+            db.add(ws)
+            db.flush()
+            db.add(WorkspaceMember(workspace_id=ws.id, user_id=user.id, role="owner"))
+            db.add(ReferralCode(user_id=user.id, code=f"LR-{secrets.token_hex(4).upper()}"))
+            db.add(AuditLog(actor_id=user.id, action="user.registered_google", resource_type="user", resource_id=user.id))
+            db.commit()
+            db.refresh(user)
 
     sub = get_or_create_subscription(db, user)
     access, refresh = _issue_tokens(db, user)
