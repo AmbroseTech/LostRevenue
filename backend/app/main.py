@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.api.v1 import audits, auth, billing, modules, reports, revenue, websites
 from app.core.config import get_settings
@@ -18,8 +19,17 @@ def _ensure_schema_columns() -> None:
         return
     user_cols = {col["name"] for col in inspector.get_columns("users")}
     if "google_sub" not in user_cols:
+        try:
+            with engine.begin() as conn:
+                if engine.dialect.name == "postgresql":
+                    conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS google_sub VARCHAR(255)"))
+                else:
+                    conn.execute(text("ALTER TABLE users ADD COLUMN google_sub VARCHAR(255)"))
+        except (OperationalError, ProgrammingError):
+            refreshed_cols = {col["name"] for col in inspect(engine).get_columns("users")}
+            if "google_sub" not in refreshed_cols:
+                raise
         with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE users ADD COLUMN google_sub VARCHAR(255)"))
             conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"))
 
 
