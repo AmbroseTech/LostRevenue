@@ -243,3 +243,118 @@ def test_analytics_csv_import_and_duplicate_prevention(client):
         headers=headers,
     )
     assert r2.status_code == 409
+
+
+# ---------------- 7. GOOGLE OAUTH SIGN-IN ----------------
+def test_google_oauth_unconfigured_returns_disabled(client):
+    r_status = client.get("/api/v1/auth/google/status")
+    assert r_status.status_code == 200
+    assert r_status.json()["enabled"] is False
+
+    r_url = client.get("/api/v1/auth/google/url")
+    assert r_url.status_code == 503
+
+
+def test_google_oauth_url_and_callback_flow(client, monkeypatch):
+    from app.core import config as config_module
+
+    class _MockGoogleSettings(config_module.Settings):
+        GOOGLE_CLIENT_ID: str = "google-test-client-id"
+        GOOGLE_CLIENT_SECRET: str = "google-test-client-secret"
+        GOOGLE_REDIRECT_URI: str = "http://localhost:3000/auth/google/callback"
+
+    mock_settings = _MockGoogleSettings()
+    monkeypatch.setattr("app.api.v1.auth.get_settings", lambda: mock_settings)
+    monkeypatch.setattr("app.core.security.get_settings", lambda: mock_settings)
+
+    r_status = client.get("/api/v1/auth/google/status")
+    assert r_status.status_code == 200
+    assert r_status.json()["enabled"] is True
+
+    r_url = client.get("/api/v1/auth/google/url")
+    assert r_url.status_code == 200
+    data = r_url.json()
+    assert data["authorization_url"].startswith("https://accounts.google.com/o/oauth2/v2/auth?")
+    assert "google-test-client-id" in data["authorization_url"]
+    state = data["state"]
+
+    # Invalid state is rejected
+    r_bad = client.post("/api/v1/auth/google/callback", json={"code": "abc", "state": "invalid-state"})
+    assert r_bad.status_code == 400
+
+    class _DummyResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    profile_holder = {
+        "profile": {
+            "sub": "google-sub-12345",
+            "email": "googleuser@example.com",
+            "email_verified": True,
+            "name": "Google User",
+        }
+    }
+
+    monkeypatch.setattr("app.api.v1.auth.httpx.post", lambda *a, **k: _DummyResp({"access_token": "goog-tok"}))
+    monkeypatch.setattr("app.api.v1.auth.httpx.get", lambda *a, **k: _DummyResp(profile_holder["profile"]))
+
+    # First callback creates account + workspace and returns JWTs
+    r_cb1 = client.post("/api/v1/auth/google/callback", json={"code": "valid-code", "state": state})
+    assert r_cb1.status_code == 200
+    cb1 = r_cb1.json()
+    assert cb1["access_token"]
+    assert cb1["user"]["email"] == "googleuser@example.com"
+    assert cb1["user"]["full_name"] == "Google User"
+
+    # Returning Google user with a changed email still resolves the same account & workspace via google_sub
+    profile_holder["profile"] = {
+        "sub": "google-sub-12345",
+        "email": "googleuser.renamed@example.com",
+        "email_verified": True,
+        "name": "Google User",
+    }
+    r_cb2 = client.post("/api/v1/auth/google/callback", json={"code": "valid-code-2", "state": state})
+    assert r_cb2.status_code == 200
+    assert r_cb2.json()["user"]["id"] == cb1["user"]["id"]
+    assert r_cb2.json()["user"]["email"] == "googleuser.renamed@example.com"
+
+    # A different Google identity claiming the same email cannot overwrite the existing google_sub link
+    profile_holder["profile"] = {
+        "sub": "google-sub-different",
+        "email": "googleuser.renamed@example.com",
+        "email_verified": True,
+        "name": "Reassigned User",
+    }
+    r_cb_reassigned = client.post("/api/v1/auth/google/callback", json={"code": "valid-code-reassigned", "state": state})
+    assert r_cb_reassigned.status_code == 409
+
+    # Restore original sub before testing soft-delete
+    profile_holder["profile"] = {
+        "sub": "google-sub-12345",
+        "email": "googleuser.renamed@example.com",
+        "email_verified": True,
+        "name": "Google User",
+    }
+
+    # Soft-deleted account returning via Google gets 403 cleanly (not 500)
+    r_del = client.delete("/api/v1/auth/account", headers={"Authorization": f"Bearer {cb1['access_token']}"})
+    assert r_del.status_code == 200
+    r_cb_deleted = client.post("/api/v1/auth/google/callback", json={"code": "valid-code-3", "state": state})
+    assert r_cb_deleted.status_code == 403
+
+    # Unverified password account with matching email is not silently taken over by Google sign-in
+    _register_and_headers(client, "unverified@example.com", "Password User")
+    profile_holder["profile"] = {
+        "sub": "google-sub-99999",
+        "email": "unverified@example.com",
+        "email_verified": True,
+        "name": "Google Unverified",
+    }
+    r_cb_conflict = client.post("/api/v1/auth/google/callback", json={"code": "valid-code-4", "state": state})
+    assert r_cb_conflict.status_code == 409

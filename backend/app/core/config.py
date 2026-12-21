@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     OLLAMA_BASE_URL: str = "http://ollama:11434"
     OLLAMA_MODEL: str = "llama3.1:8b"
 
+    # Google OAuth 2.0 Sign-In
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = "http://localhost:3000/auth/google/callback"
+
     # Backend-only Payment Provider (never exposed by name to UI)
     PAYMENT_PROVIDER: str = "local"  # "pesapal" | "local"
     PESAPAL_ENV: str = "sandbox"     # "sandbox" | "live"
@@ -55,6 +60,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> List[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+
+    @property
+    def google_oauth_enabled(self) -> bool:
+        return bool(self.GOOGLE_CLIENT_ID.strip() and self.GOOGLE_CLIENT_SECRET.strip())
 
     @property
     def pesapal_base_url(self) -> str:

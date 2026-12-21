@@ -58,6 +58,18 @@ def create_refresh_token(subject: str, role: str) -> tuple[str, str]:
     return token, jti
 
 
+def create_oauth_state_token(provider: str = "google", expire_minutes: int = 10) -> str:
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    payload = {
+        "type": f"{provider}_oauth_state",
+        "nonce": secrets.token_urlsafe(16),
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=expire_minutes)).timestamp()),
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
+
+
 def decode_token(token: str) -> dict[str, Any]:
     settings = get_settings()
     return jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])

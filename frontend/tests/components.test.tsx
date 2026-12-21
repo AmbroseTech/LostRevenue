@@ -4,6 +4,7 @@ import { render, screen } from "@testing-library/react";
 import { RevenueCalculatorWidget } from "@/components/RevenueCalculatorWidget";
 import { FindingCard } from "@/components/FindingCard";
 import { ScoreRing } from "@/components/ScoreRing";
+import { GoogleAuthButton } from "@/components/GoogleAuthButton";
 import LandingPage from "@/app/page";
 
 describe("LostRevenue Frontend Components", () => {
@@ -52,5 +53,12 @@ describe("LostRevenue Frontend Components", () => {
   it("renders ScoreRing with numeric score", () => {
     render(<ScoreRing score={82} />);
     expect(screen.getByText("82")).toBeInTheDocument();
+  });
+
+  it("renders GoogleAuthButton for sign in and sign up", () => {
+    const { rerender } = render(<GoogleAuthButton mode="signin" />);
+    expect(screen.getByRole("button", { name: /Continue with Google/i })).toBeInTheDocument();
+    rerender(<GoogleAuthButton mode="signup" />);
+    expect(screen.getByRole("button", { name: /Sign up with Google/i })).toBeInTheDocument();
   });
 });
