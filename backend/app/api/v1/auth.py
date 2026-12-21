@@ -317,6 +317,11 @@ def google_oauth_callback(payload: GoogleCallbackRequest, db: Session = Depends(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Account has been deleted or disabled.",
                 )
+            if existing_by_email.google_sub and existing_by_email.google_sub != google_sub:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This email is already linked to a different Google account.",
+                )
             if not existing_by_email.is_verified:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,

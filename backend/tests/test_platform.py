@@ -324,6 +324,24 @@ def test_google_oauth_url_and_callback_flow(client, monkeypatch):
     assert r_cb2.json()["user"]["id"] == cb1["user"]["id"]
     assert r_cb2.json()["user"]["email"] == "googleuser.renamed@example.com"
 
+    # A different Google identity claiming the same email cannot overwrite the existing google_sub link
+    profile_holder["profile"] = {
+        "sub": "google-sub-different",
+        "email": "googleuser.renamed@example.com",
+        "email_verified": True,
+        "name": "Reassigned User",
+    }
+    r_cb_reassigned = client.post("/api/v1/auth/google/callback", json={"code": "valid-code-reassigned", "state": state})
+    assert r_cb_reassigned.status_code == 409
+
+    # Restore original sub before testing soft-delete
+    profile_holder["profile"] = {
+        "sub": "google-sub-12345",
+        "email": "googleuser.renamed@example.com",
+        "email_verified": True,
+        "name": "Google User",
+    }
+
     # Soft-deleted account returning via Google gets 403 cleanly (not 500)
     r_del = client.delete("/api/v1/auth/account", headers={"Authorization": f"Bearer {cb1['access_token']}"})
     assert r_del.status_code == 200
