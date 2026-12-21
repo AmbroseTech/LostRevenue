@@ -14,10 +14,13 @@ export function GoogleAuthButton({ mode = "signin", onError }: GoogleAuthButtonP
   const handleGoogleAuth = async () => {
     setLoading(true);
     try {
-      const data = await apiFetch<{ authorization_url: string }>("/auth/google/url", {
+      const data = await apiFetch<{ authorization_url: string; state: string }>("/auth/google/url", {
         method: "GET",
         auth: false,
       });
+      if (typeof window !== "undefined" && data.state) {
+        sessionStorage.setItem("lr_google_oauth_state", data.state);
+      }
       window.location.href = data.authorization_url;
     } catch (err: any) {
       setLoading(false);

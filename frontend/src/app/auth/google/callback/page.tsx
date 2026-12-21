@@ -29,6 +29,13 @@ function GoogleCallbackContent() {
       return;
     }
 
+    const expectedState = sessionStorage.getItem("lr_google_oauth_state");
+    sessionStorage.removeItem("lr_google_oauth_state");
+    if (!expectedState || expectedState !== state) {
+      setError("Google sign-in session could not be verified in this browser. Please try signing in again.");
+      return;
+    }
+
     apiFetch("/auth/google/callback", {
       method: "POST",
       auth: false,
