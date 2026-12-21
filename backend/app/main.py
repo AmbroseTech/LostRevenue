@@ -29,8 +29,8 @@ def _ensure_schema_columns() -> None:
             refreshed_cols = {col["name"] for col in inspect(engine).get_columns("users")}
             if "google_sub" not in refreshed_cols:
                 raise
-        with engine.begin() as conn:
-            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"))
+    with engine.begin() as conn:
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users (google_sub)"))
 
 
 @asynccontextmanager
